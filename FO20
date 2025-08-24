@@ -1,0 +1,1937 @@
+"""
+Программа "Заказы-фриланс"
+Автор: Sergey Inozemtsev
+
+Описание:
+Данное приложение предназначено для учета и управления заказами фрилансера.
+Программа работает с одним текстовым файлом, содержащим служебную информацию
+о фрилансере, заказчиках, менеджерах и статусах заказов, а также списком заказов
+с подробной информацией по каждому.
+
+Основные возможности:
+- Открытие и создание текстовых файлов с заказами и служебной информацией.
+- Просмотр заказов в виде таблицы с фильтрами по заказчику, статусу и оплате.
+- Добавление, редактирование и автоматический расчет стоимости заказов.
+- Работа со справочниками заказчиков и менеджеров.
+- Генерация текстовых отчетов по заказам с итогами.
+- Контроль изменений и резервное копирование при сохранении.
+- Удобный и интуитивно понятный графический интерфейс на tkinter.
+
+---
+
+Freelance Orders Application
+Author: Sergey Inozemtsev
+
+Description:
+This application is designed to manage and keep track of freelance orders.
+It works with a single text file containing service information about the freelancer,
+clients, managers, and order statuses, as well as detailed order data.
+
+Key features:
+- Open and create text files with orders and service information.
+- View orders as a table with filters by client, status, and payment.
+- Add, edit orders with automatic cost calculation.
+- Manage directories of clients and managers.
+- Generate textual reports with summaries.
+- Data change tracking and backup at saving.
+- User-friendly GUI implemented with tkinter.
+"""
+
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+import os
+import shutil
+from datetime import datetime
+import re
+import tempfile
+import subprocess
+import platform
+
+# Разделитель полей в текстовом файле
+SEPARATOR = ';'
+
+# Префикс комментария для служебной информации
+COMMENT_PREFIX = '//'
+
+# Обязательная строка уведомления Shareware, которая должна присутствовать в файлах данных
+NOTICE_TEXT = (
+    "Этот файл создан программой \"Freelance Order\" ver. 2.0. "
+    "Лицензия Shareware. Поддержка автора в меню ?. Please Donate. "
+    "Автор Сергей Иноземцев. sinozemez@gmail.com"
+)
+
+# Названия колонок таблицы (обновлено: Признак -> Статус)
+COLUMNS = [
+    "№п/п", "Заказчик", "Менеджер", "Дата1", "Наименование проекта",
+    "Кол-во ед.", "Цена", "Стоимость", "Статус", "Оплата (сумма)",
+    "Оплата (дата)", "Оплата куда", "Примечание", "Дата редактирования", "Время редактирования"
+]
+
+# Поля реквизитов заказчика для служебной информации
+CUSTOMER_FIELDS = [
+    "Имя заказчика", "Руководитель", "КПП", "ОГРН",
+    "код ОКАТО", "код по ОКВЭД", "код ОКПО", "Номер счета в банке",
+    "БИК", "Полное название банка", "Корреспондентский счет"
+]
+
+# Поля реквизитов менеджера для служебной информации
+MANAGER_FIELDS = [
+    "Заказчик", "Имя менеджера", "Телефон", "Email"
+]
+
+# Поля реквизитов фрилансера (пользователя программы)
+FREELANCER_FIELDS = [
+    "Название", "ИНН", "КПП", "Банк", "БИК", "р/с", "к/с", "Адрес", "Телефон", "Email"
+]
+
+def safe_float(s):
+    """
+    Безопасное преобразование строки в float.
+    Возвращает 0.0 при ошибке.
+    """
+    try:
+        return float(s)
+    except:
+        return 0.0
+
+def normalize_date_sep(s):
+    """
+    Приведение даты к единому формату с точками, вместо слэшей или дефисов.
+    """
+    return re.sub(r"[/-]", ".", s.strip()) if s else s
+
+class FreelanceOrdersApp(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("Заказы-фриланс")
+        self.geometry("1400x780")
+
+        # Текущий открытый файл
+        self.filename = None
+        
+        # Основные данные
+        self.orders = []              # Список заказов (словарей)
+        self.freelancer_info = {}     # Информация о фрилансере (текст)
+        self.customers = []           # Справочник заказчиков (список словарей)
+        self.managers = []            # Справочник менеджеров (список словарей)
+        self.statuses = []            # Список возможных статусов заказа (из файла)
+        self.data_changed = False     # Флаг изменений (нужно ли сохранять)
+
+        # Создаем меню и интерфейс
+        self.create_menu()
+        self.create_gui()
+        self.protocol("WM_DELETE_WINDOW", self.on_exit)
+
+    def create_menu(self):
+        # Создание строки меню
+        menubar = tk.Menu(self)
+
+        # Меню File с основными командами
+        file_menu = tk.Menu(menubar, tearoff=0)
+        file_menu.add_command(label="Создать новый файл", command=self.create_new_file)
+        file_menu.add_command(label="Открыть", command=self.open_file)
+        file_menu.add_command(label="Сохранить", command=self.save_file)
+        file_menu.add_command(label="Сохранить как...", command=self.save_file_as)
+        file_menu.add_separator()
+        file_menu.add_command(label="Закрыть файл", command=self.close_file)
+        file_menu.add_separator()
+        file_menu.add_command(label="Выход", command=self.on_exit)
+        menubar.add_cascade(label="File", menu=file_menu)
+
+        # Меню Отчёты (перенесено раньше Справочников)
+        report_menu = tk.Menu(menubar, tearoff=0)
+        report_menu.add_command(label="Создать отчёт", command=self.create_report_dialog)
+        menubar.add_cascade(label="Отчёты", menu=report_menu)
+
+        # Меню Справочники для работы со списками заказчиков и менеджеров
+        ref_menu = tk.Menu(menubar, tearoff=0)
+        ref_menu.add_command(label="Фрилансер", command=self.open_freelancer_dialog)
+        ref_menu.add_command(label="Справочник заказчиков", command=self.open_customer_directory)
+        ref_menu.add_command(label="Справочник менеджеров", command=self.open_manager_directory)
+        menubar.add_cascade(label="Справочники", menu=ref_menu)
+
+        # Меню О программе
+        about_menu = tk.Menu(menubar, tearoff=0)
+        about_menu.add_command(label="О программе", command=self.show_about)
+        about_menu.add_command(label="Об авторе", command=self.show_author)
+        about_menu.add_command(label="Финансовая поддержка", command=self.show_donate)
+        about_menu.add_separator()
+        about_menu.add_command(label="Создать рабочий пример", command=self.generate_test_file)
+        about_menu.add_separator()
+        about_menu.add_command(label="Создать рабочую документацию", command=self.generate_documentation)
+        menubar.add_cascade(label="?", menu=about_menu)
+
+        self.config(menu=menubar)
+
+    def show_about(self):
+        text = (
+            "Заказы-фриланс — это простая утилита для оперативного учёта заказов фрилансера.\n\n"
+            "Цель программы — быстро фиксировать и отслеживать заказы по ключевым стадиям: \n"
+            "- в работе,\n- сдано,\n- оплачено.\n\n"
+            "ВАЖНО: ЭТО НЕ БУХГАЛТЕРСКАЯ ПРОГРАММА И НЕ ЗАМЕНЯЕТ ПЕРВИЧНЫЙ УЧЁТ/ОТЧЁТНОСТЬ.\n"
+            "Она помогает держать под рукой список заказов, статусы и суммы, а также формировать простые текстовые отчёты."
+        )
+        messagebox.showinfo("Фриланс-Заказы версия 2.0", text)
+
+    def show_author(self):
+        text = (
+            "Автор: Sergey Inozemtsev\n"
+            "Email: sinozemez@gmail.com\n"
+            "Сайт: www.inozpress.ru\n\n"
+            "О себе: высококлассный специалист по вёрстке и автоматизации рутинных задач."
+        )
+        messagebox.showinfo("Автор", text)
+
+    def show_donate(self):
+        text = (
+            "Поддержать автора:\n\n"
+            "- PayPal: lgphonemar24@gmail.com\n"
+            "- Visa/Mastercard: реквизиты по запросу (напишите на email)\n"
+            "- Yandex Money (ЮMoney): кошелёк будет предоставлен по запросу\n\n"
+            "Как только Вам понравиться вновь и вновь можно поддерживать!\n\n"
+            "СПАСИБО ЗА ПОДДЕРЖКУ И МНОГО БОЛЬШИХ ЗАКАЗОВ ВАМ!"
+        )
+        messagebox.showinfo("Финансовая поддержка", text)
+
+    def generate_documentation(self):
+        directory = filedialog.askdirectory(title="Выберите папку для сохранения документации")
+        if not directory:
+            return
+        try:
+            docs = {
+                "README.txt": (
+                    "Заказы-фриланс — краткий обзор\n"
+                    "\n"
+                    "Назначение:\n"
+                    "Программа предназначена для быстрого учёта заказов фрилансера — фиксации основных реквизитов, сумм и статусов (в работе, сдано, оплачено).\n"
+                    "Это не бухгалтерская система и не замена первичного учёта/отчётности.\n"
+                    "\n"
+                    "Основные возможности:\n"
+                    "- Открытие/создание текстового файла данных\n"
+                    "- Просмотр заказов в таблице с фильтрами\n"
+                    "- Добавление/редактирование заказов с автопересчётом стоимости\n"
+                    "- Работа со справочниками заказчиков и менеджеров\n"
+                    "- Генерация простых текстовых отчётов\n"
+                    "- Резервное копирование при сохранении\n"
+                    "\n"
+                    "Формат данных:\n"
+                    "Единый текстовый файл. В начале — служебные блоки (Freelancer, Customers, Managers, Status), затем заголовок и строки заказов.\n"
+                    "Разделитель столбцов: ';'. Комментарии: строки, начинающиеся с '//'.\n"
+                ),
+                "Getting Start.txt": (
+                    "Быстрый старт\n"
+                    "\n"
+                    "1) Создайте новый файл данных через меню File → Создать новый файл.\n"
+                    "2) Заполните реквизиты фрилансера (меню Справочники → Фрилансер).\n"
+                    "3) Добавьте заказчиков и менеджеров при необходимости.\n"
+                    "4) Нажмите 'Новый заказ' и внесите данные: кол-во страниц, цену — стоимость посчитается автоматически.\n"
+                    "5) Используйте фильтры над таблицей для отбора по заказчику/статусу/оплате.\n"
+                    "6) Сохраняйте изменения регулярно — файл резервируется автоматически.\n"
+                    "7) Формируйте текстовые отчёты в меню 'Отчёты'.\n"
+                ),
+                "Best Practicle.txt": (
+                    "Лучшие практики использования\n"
+                    "\n"
+                    "- Ведите один файл данных на проект/набор проектов, чтобы не терять контекст.\n"
+                    "- Заполняйте статусы последовательно: 'В работе' → 'Сдано' → 'Оплачено'.\n"
+                    "- Указывайте сумму и дату оплаты сразу после поступления средств.\n"
+                    "- Для заказчиков и менеджеров используйте единообразные наименования.\n"
+                    "- Регулярно делайте резервные копии файла вручную дополнительно к авто-бэкапам.\n"
+                    "- Используйте отчёты для быстрой сводки по статусам и задолженностям.\n"
+                    "- Следите за корректностью стоимости (страницы × цена) — программа помогает, но проверяйте.\n"
+                ),
+            }
+            for filename, content in docs.items():
+                full_path = os.path.join(directory, filename)
+                with open(full_path, "w", encoding="utf-8") as f:
+                    f.write(content)
+            messagebox.showinfo("Документация", "Документация успешно сгенерирована в выбранной папке.")
+        except Exception as e:
+            messagebox.showerror("Ошибка", f"Не удалось записать файлы документации:\n{e}")
+
+    def generate_test_file(self):
+        """Генерирует тестовый файл данных со служебными блоками, заголовком и примерами заказов."""
+        filename = filedialog.asksaveasfilename(
+            title="Сохранить тестовый файл",
+            defaultextension=".txt",
+            filetypes=[("Текстовые файлы", "*.txt"), ("Все файлы", "*.*")]
+        )
+        if not filename:
+            return
+        try:
+            separator = SEPARATOR
+            comment = COMMENT_PREFIX
+
+            # Тестовые данные
+            freelancer_fields = [
+                "ИП Тестовый Фрилансер",  # Название
+                "1234567890",             # ИНН
+                "",                       # КПП
+                "Тест Банк",              # Банк
+                "044525225",              # БИК
+                "40817810099910000001",   # р/с
+                "30101810400000000225",   # к/с
+                "г. Тестоград, ул. Пример, 1",  # Адрес
+                "+7 (900) 000-00-00",     # Телефон
+                "freelancer@example.com"   # Email
+            ]
+
+            customers = [
+                'ООО "Передовые технологии"',
+                'ООО "ТехноСервис"',
+                'ООО "ИнфоСофт"',
+                'ООО "Альфа Групп"',
+                'ИП Иванов И.И.',
+                'ООО "ГлобалМаркет"',
+                'ООО "МедиаСтарт"',
+                'ООО "Восток-Трейд"',
+                'ООО "СеверПром"',
+                'АО "Центр Логистик"',
+                'ООО "ЭкоСтрой"',
+                'ООО "Диджитал Плюс"',
+                'ПАО "ФинКом"',
+                'ООО "Новый Вектор"',
+                'ООО "СтройИнвест"',
+            ]
+
+            director_names = [
+                "Иванов И.П.", "Петров П.С.", "Сидоров С.А.", "Кузнецов Д.М.", "Смирнов А.Н.",
+                "Васильев М.О.", "Михайлов Н.И.", "Новиков М.П.", "Фёдоров П.А.", "Морозов А.Т.",
+                "Волков Е.Г.", "Алексеев В.Д.", "Лебедев О.В.", "Семёнов И.С.", "Ефимов Д.Н.",
+            ]
+
+            okved_list = [
+                "62.01", "62.02", "63.11", "58.29", "73.11",
+                "73.12", "70.21", "62.09", "58.14", "59.11",
+                "74.10", "71.12", "72.19", "82.11", "95.11",
+            ]
+
+            banks = [
+                "ПАО Сбербанк", "ПАО ВТБ", "АО Альфа-Банк", "АО Тинькофф Банк", "АО Райффайзенбанк",
+            ]
+
+            # Транслитерация для email-ов
+            def generate_email(company_name, manager_name):
+                clean_company = company_name.replace('"', '').replace('ООО ', '').replace('АО ', '').replace('ПАО ', '').replace('ИП ', '')
+                translit_map = {
+                    'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'ё': 'e',
+                    'ж': 'zh', 'з': 'z', 'и': 'i', 'й': 'y', 'к': 'k', 'л': 'l', 'м': 'm',
+                    'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u',
+                    'ф': 'f', 'х': 'h', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'щ': 'sch',
+                    'ъ': '', 'ы': 'y', 'ь': '', 'э': 'e', 'ю': 'yu', 'я': 'ya'
+                }
+                company_latin = ''.join(translit_map.get(c, c) for c in clean_company.lower())
+                company_latin = company_latin.replace(' ', '').replace('-', '').replace(',', '')
+                parts = manager_name.split()
+                if len(parts) >= 2:
+                    first_letter = parts[0][0].lower()
+                    last_name = parts[1].lower()
+                    last_name_latin = ''.join(translit_map.get(c, c) for c in last_name)
+                    return f"{first_letter}.{last_name_latin}@{company_latin}.ru"
+                return f"manager@{company_latin}.ru"
+
+            # Запись файла
+            with open(filename, "w", encoding="utf-8") as f:
+                # Строка уведомления Shareware
+                f.write(f"{comment} {NOTICE_TEXT}\n")
+                # Freelancer (структурированный блок)
+                f.write(f"{comment} Freelancer:\n")
+                f_line = "; ".join(freelancer_fields)
+                f.write(f"{comment} {f_line}\n")
+
+                # Customers (15 записей по CUSTOMER_FIELDS) — все реквизиты заполнены и уникальные руководители
+                f.write(f"{comment} Customers:\n")
+                for idx, cust_name in enumerate(customers, start=1):
+                    is_ip = cust_name.startswith('ИП')
+                    ogrn = f"{315770000000000 + idx:015d}" if is_ip else f"{1027700000000 + idx:013d}"
+                    kpp = f"{770000000 + idx:09d}" if not is_ip else ""
+                    okato = f"{45286570000 + idx:011d}"[-11:]
+                    okpo = f"{10000000 + idx:08d}"[-8:]
+                    account = f"40702810{900000000000 + idx:012d}"
+                    bik = f"{44525225 + idx:09d}"[-9:]
+                    corr = f"30101810{400000000000 + idx:012d}"
+                    bank_name = banks[idx % len(banks)]
+                    director = director_names[(idx - 1) % len(director_names)]
+                    okved = okved_list[(idx - 1) % len(okved_list)]
+
+                    cust_record = {
+                        "Имя заказчика": cust_name,
+                        "Руководитель": director,
+                        "КПП": kpp,
+                        "ОГРН": ogrn,
+                        "код ОКАТО": okato,
+                        "код по ОКВЭД": okved,
+                        "код ОКПО": okpo,
+                        "Номер счета в банке": account,
+                        "БИК": bik,
+                        "Полное название банка": bank_name,
+                        "Корреспондентский счет": corr,
+                    }
+                    line = "; ".join(cust_record.get(key, "") for key in CUSTOMER_FIELDS)
+                    f.write(f"{comment} {line}\n")
+
+                # Managers (по 15 менеджеров на каждого заказчика) — разные телефоны
+                f.write(f"{comment} Managers:\n")
+                human_names = [
+                    "Иван Петров", "Сергей Смирнов", "Алексей Соколов", "Дмитрий Кузнецов", "Андрей Попов",
+                    "Максим Васильев", "Николай Михайлов", "Михаил Новиков", "Павел Фёдоров", "Артём Морозов",
+                    "Егор Волков", "Владимир Алексеев", "Олег Лебедев", "Илья Семёнов", "Денис Ефимов",
+                ]
+                for ci, cust_name in enumerate(customers, start=1):
+                    for j in range(15):
+                        prefix = 900 + (ci % 100)
+                        block1 = 100 + (ci * 7 + j) % 900
+                        block2 = 10 + (ci * 3 + j) % 90
+                        block3 = 10 + (ci * 5 + j) % 90
+                        phone = f"+7 ({prefix:03d}) {block1:03d}-{block2:02d}-{block3:02d}"
+
+                        mgr_record = {
+                            "Заказчик": cust_name,
+                            "Имя менеджера": human_names[j],
+                            "Телефон": phone,
+                            "Email": generate_email(cust_name, human_names[j]),
+                        }
+                        line = "; ".join(mgr_record.get(key, "") for key in MANAGER_FIELDS)
+                        f.write(f"{comment} {line}\n")
+
+                # Status
+                f.write(f"{comment} Status: В работе, Сдано, Оплачено\n")
+
+                # Пустая строка и заголовок таблицы
+                f.write("\n")
+                f.write(separator.join(COLUMNS) + "\n")
+
+                # Генерация примеров заказов (20-30 штук)
+                sample_orders = [
+                    ["1", 'ООО "Передовые технологии"', "Иван Петров", "15.01.2024", "Разработка сайта компании", "15", "1500.00", "22500.00", "В работе", "0.00", "", "", "Современный дизайн", "15.01.2024", "10:30:00"],
+                    ["2", 'ООО "ТехноСервис"', "Сергей Смирнов", "16.01.2024", "Логотип и фирменный стиль", "8", "2000.00", "16000.00", "Сдано", "16000.00", "16.01.2024", "Банк", "Корпоративный стиль", "16.01.2024", "14:15:00"],
+                    ["3", 'ООО "ИнфоСофт"', "Алексей Соколов", "17.01.2024", "Брошюра продукта", "12", "1200.00", "14400.00", "Оплачено", "14400.00", "17.01.2024", "Карта", "Презентационный материал", "17.01.2024", "09:45:00"],
+                    ["4", 'ООО "Альфа Групп"', "Дмитрий Кузнецов", "18.01.2024", "Каталог услуг", "20", "1800.00", "36000.00", "В работе", "0.00", "", "", "Подробное описание", "18.01.2024", "16:20:00"],
+                    ["5", 'ИП Иванов И.И.', "Андрей Попов", "19.01.2024", "Визитки", "5", "800.00", "4000.00", "Сдано", "4000.00", "19.01.2024", "Наличные", "Классический дизайн", "19.01.2024", "11:10:00"],
+                    ["6", 'ООО "ГлобалМаркет"', "Максим Васильев", "20.01.2024", "Презентация для инвесторов", "25", "2500.00", "62500.00", "В работе", "0.00", "", "", "Инвестиционная презентация", "20.01.2024", "13:40:00"],
+                    ["7", 'ООО "МедиаСтарт"', "Николай Михайлов", "21.01.2024", "Рекламные материалы", "18", "1600.00", "28800.00", "Сдано", "28800.00", "21.01.2024", "Банк", "Рекламная кампания", "21.01.2024", "15:25:00"],
+                    ["8", 'ООО "Восток-Трейд"', "Михаил Новиков", "22.01.2024", "Упаковка продукта", "10", "1400.00", "14000.00", "Оплачено", "14000.00", "22.01.2024", "Карта", "Дизайн упаковки", "22.01.2024", "10:50:00"],
+                    ["9", 'ООО "СеверПром"', "Павел Фёдоров", "23.01.2024", "Техническая документация", "30", "1200.00", "36000.00", "В работе", "0.00", "", "", "Техдокументация", "23.01.2024", "14:30:00"],
+                    ["10", 'АО "Центр Логистик"', "Артём Морозов", "24.01.2024", "Брендинг компании", "22", "2200.00", "48400.00", "Сдано", "48400.00", "24.01.2024", "Банк", "Полный брендинг", "24.01.2024", "12:15:00"],
+                    ["11", 'ООО "ЭкоСтрой"', "Егор Волков", "25.01.2024", "Экологический отчет", "16", "1800.00", "28800.00", "В работе", "0.00", "", "", "Экологическая отчетность", "25.01.2024", "09:20:00"],
+                    ["12", 'ООО "Диджитал Плюс"', "Владимир Алексеев", "26.01.2024", "Мобильное приложение", "35", "3000.00", "105000.00", "Сдано", "105000.00", "26.01.2024", "Банк", "Мобильная разработка", "26.01.2024", "16:45:00"],
+                    ["13", 'ПАО "ФинКом"', "Олег Лебедев", "27.01.2024", "Финансовый отчет", "28", "2000.00", "56000.00", "Оплачено", "56000.00", "27.01.2024", "Карта", "Финансовая отчетность", "27.01.2024", "11:30:00"],
+                    ["14", 'ООО "Новый Вектор"', "Илья Семёнов", "28.01.2024", "Стратегический план", "40", "2500.00", "100000.00", "В работе", "0.00", "", "", "Стратегическое планирование", "28.01.2024", "14:10:00"],
+                    ["15", 'ООО "СтройИнвест"', "Денис Ефимов", "29.01.2024", "Проектная документация", "45", "2200.00", "99000.00", "Сдано", "99000.00", "29.01.2024", "Банк", "Проектная документация", "29.01.2024", "13:25:00"],
+                    ["16", 'ООО "Передовые технологии"', "Иван Петров", "30.01.2024", "Обновление сайта", "12", "1800.00", "21600.00", "В работе", "0.00", "", "", "Модернизация", "30.01.2024", "10:40:00"],
+                    ["17", 'ООО "ТехноСервис"', "Сергей Смирнов", "31.01.2024", "Инструкция пользователя", "15", "1400.00", "21000.00", "Сдано", "21000.00", "31.01.2024", "Банк", "Пользовательская документация", "31.01.2024", "15:50:00"],
+                    ["18", 'ООО "ИнфоСофт"', "Алексей Соколов", "01.02.2024", "Рекламный буклет", "14", "1600.00", "22400.00", "Оплачено", "22400.00", "01.02.2024", "Карта", "Рекламные материалы", "01.02.2024", "12:20:00"],
+                    ["19", 'ООО "Альфа Групп"', "Дмитрий Кузнецов", "02.02.2024", "Корпоративный календарь", "24", "1200.00", "28800.00", "В работе", "0.00", "", "", "Календарная продукция", "02.02.2024", "14:15:00"],
+                    ["20", 'ИП Иванов И.И.', "Андрей Попов", "03.02.2024", "Листовки акции", "8", "600.00", "4800.00", "Сдано", "4800.00", "03.02.2024", "Наличные", "Акционные материалы", "03.02.2024", "11:45:00"],
+                    ["21", 'ООО "ГлобалМаркет"', "Максим Васильев", "04.02.2024", "Аналитический отчет", "32", "2800.00", "89600.00", "В работе", "0.00", "", "", "Аналитика рынка", "04.02.2024", "13:30:00"],
+                    ["22", 'ООО "МедиаСтарт"', "Николай Михайлов", "05.02.2024", "Видеоролик", "50", "3500.00", "175000.00", "Сдано", "175000.00", "05.02.2024", "Банк", "Видеопродакшн", "05.02.2024", "16:10:00"],
+                    ["23", 'ООО "Восток-Трейд"', "Михаил Новиков", "06.02.2024", "Дизайн выставочного стенда", "18", "2400.00", "43200.00", "Оплачено", "43200.00", "06.02.2024", "Карта", "Выставочный дизайн", "06.02.2024", "10:25:00"],
+                    ["24", 'ООО "СеверПром"', "Павел Фёдоров", "07.02.2024", "Технический каталог", "26", "1900.00", "49400.00", "В работе", "0.00", "", "", "Техническая литература", "07.02.2024", "14:40:00"],
+                    ["25", 'АО "Центр Логистик"', "Артём Морозов", "08.02.2024", "Логистическая схема", "20", "2100.00", "42000.00", "Сдано", "42000.00", "08.02.2024", "Банк", "Логистическое планирование", "08.02.2024", "12:50:00"],
+                    ["26", 'ООО "ЭкоСтрой"', "Егор Волков", "09.02.2024", "Экологический сертификат", "12", "1600.00", "19200.00", "В работе", "0.00", "", "", "Экологическая сертификация", "09.02.2024", "09:35:00"],
+                    ["27", 'ООО "Диджитал Плюс"', "Владимир Алексеев", "10.02.2024", "Веб-приложение", "38", "3200.00", "121600.00", "Сдано", "121600.00", "10.02.2024", "Банк", "Веб-разработка", "10.02.2024", "16:20:00"],
+                    ["28", 'ПАО "ФинКом"', "Олег Лебедев", "11.02.2024", "Инвестиционный меморандум", "42", "2800.00", "117600.00", "Оплачено", "117600.00", "11.02.2024", "Карта", "Инвестиционная документация", "11.02.2024", "11:15:00"],
+                    ["29", 'ООО "Новый Вектор"', "Илья Семёнов", "12.02.2024", "Маркетинговая стратегия", "36", "2400.00", "86400.00", "В работе", "0.00", "", "", "Маркетинговое планирование", "12.02.2024", "14:05:00"],
+                    ["30", 'ООО "СтройИнвест"', "Денис Ефимов", "13.02.2024", "Строительный проект", "55", "2600.00", "143000.00", "Сдано", "143000.00", "13.02.2024", "Банк", "Строительное проектирование", "13.02.2024", "13:40:00"],
+                ]
+
+                # Записываем примеры заказов
+                for order in sample_orders:
+                    f.write(separator.join(order) + "\n")
+
+            messagebox.showinfo("Генерация файла", f"Тестовый файл успешно создан:\n{filename}")
+        except Exception as e:
+            messagebox.showerror("Ошибка", f"Не удалось создать тестовый файл:\n{e}")
+
+    def create_gui(self):
+        # Метка с информацией о фрилансере (сверху)
+        self.freelancer_label = ttk.Label(self, text="", font=('Arial', 11, 'bold'))
+        self.freelancer_label.pack(pady=5)
+
+        # Фрейм с фильтрами и кнопкой "Новый заказ"
+        filter_frame = ttk.Frame(self)
+        filter_frame.pack(fill=tk.X, padx=6, pady=2)
+
+        ttk.Label(filter_frame, text="По заказчику:").pack(side=tk.LEFT)
+        self.customer_var = tk.StringVar()
+        self.customer_cb = ttk.Combobox(filter_frame, textvariable=self.customer_var, state="readonly", width=27)
+        self.customer_cb.pack(side=tk.LEFT, padx=5)
+        self.customer_cb.bind("<<ComboboxSelected>>", lambda e: self.apply_filters())
+
+        ttk.Label(filter_frame, text="По статусу:").pack(side=tk.LEFT, padx=(10, 0))
+        self.status_var = tk.StringVar()
+        self.status_cb = ttk.Combobox(filter_frame, textvariable=self.status_var, state="readonly", width=20)
+        self.status_cb.pack(side=tk.LEFT, padx=5)
+        self.status_cb.bind("<<ComboboxSelected>>", lambda e: self.apply_filters())
+
+        ttk.Label(filter_frame, text="По статусу оплаты:").pack(side=tk.LEFT, padx=(10, 0))
+        self.payment_status_var = tk.StringVar()
+        self.payment_status_cb = ttk.Combobox(filter_frame, textvariable=self.payment_status_var, state="readonly", width=20)
+        self.payment_status_cb.pack(side=tk.LEFT, padx=5)
+        self.payment_status_cb.bind("<<ComboboxSelected>>", lambda e: self.apply_filters())
+
+        btn_new = ttk.Button(filter_frame, text="Новый заказ", command=self.new_order)
+        btn_new.pack(side=tk.RIGHT)
+
+        # Таблица с заказами
+        tree_frame = ttk.Frame(self)
+        tree_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+
+        self.tree = ttk.Treeview(tree_frame, columns=COLUMNS, show="headings")
+        
+        # Выравнивание колонок:
+        col_align = {
+            "Заказчик": tk.W,
+            "Менеджер": tk.W,
+            "Наименование проекта": tk.W,
+            "Примечание": tk.W,
+            "Статус": tk.E,  # изменено на правый край
+            "Цена": tk.E,
+            "Стоимость": tk.E,
+            "Оплата (сумма)": tk.E,
+            "Оплата (дата)": tk.E,
+        }
+        for col in COLUMNS:
+            align = col_align.get(col, tk.CENTER)
+            width = 250 if col in ("Наименование проекта", "Примечание") else 110
+            self.tree.heading(col, text=col, command=lambda c=col: self.sort_by_column(c))
+            self.tree.column(col, width=width, anchor=align)
+
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.tree.bind("<Double-1>", self.on_double_click)
+
+        vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+        self.tree.configure(yscrollcommand=vsb.set)
+
+        # Строка состояния с суммами и применёнными фильтрами
+        summary_frame = ttk.Frame(self)
+        summary_frame.pack(fill=tk.X, padx=5, pady=5)
+
+        self.total_label = ttk.Label(summary_frame, text="Общая сумма заказов: 0.00")
+        self.total_label.pack(side=tk.LEFT, padx=10)
+
+        self.paid_label = ttk.Label(summary_frame, text="Оплачено: 0.00")
+        self.paid_label.pack(side=tk.LEFT, padx=10)
+
+        self.balance_label = ttk.Label(summary_frame, text="Остаток по оплате: 0.00")
+        self.balance_label.pack(side=tk.LEFT, padx=10)
+
+        self.status_filter_label = ttk.Label(summary_frame, text="", foreground="blue")
+        self.status_filter_label.pack(side=tk.LEFT, padx=20)
+
+        self.save_button = ttk.Button(summary_frame, text="Сохранить", command=self.save_file)
+        self.save_button.pack(side=tk.RIGHT, padx=10)
+
+        # Для сортировки
+        self.sort_column = None
+        self.sort_reverse = False
+
+    ##########################
+    # --- Работа с файлами ---
+    ##########################
+
+    def create_new_file(self):
+        """
+        Создаёт новый пустой текстовый файл с минимальной служебной информацией.
+        Спрашивает у пользователя путь для сохранения.
+        """
+        filename = filedialog.asksaveasfilename(
+            title="Создать новый файл",
+            defaultextension=".txt",
+            filetypes=[("Текстовые файлы", "*.txt"), ("Все файлы", "*.*")]
+        )
+        if not filename:
+            return
+
+        # Задаём минимальную служебную информацию
+        freelancer_info_line = "// Freelancer: \n"
+        customers_line = "// Customers:\n"
+        managers_line = "// Managers:\n"
+        statuses_line = "// Status: В работе, Сдано, Оплачено\n"
+
+        header_line = SEPARATOR.join(COLUMNS) + "\n"
+
+        try:
+            with open(filename, 'w', encoding='utf-8') as f:
+                # Строка уведомления Shareware
+                f.write(f"{COMMENT_PREFIX} {NOTICE_TEXT}\n")
+                f.write(freelancer_info_line)
+                f.write(customers_line)
+                f.write(managers_line)
+                f.write(statuses_line)
+                f.write('\n')
+                f.write(header_line)
+            messagebox.showinfo("Создано", f"Новый файл создан: {filename}")
+            self.load_file(filename)   # сразу загружаем новый пустой файл
+            self.filename = filename
+            self.update_title()
+        except Exception as e:
+            messagebox.showerror("Ошибка", f"Не удалось создать файл:\n{e}")
+
+    def open_file(self):
+        """
+        Открывает текстовый файл с заказами и служебной информацией.
+        Выполняется проверка ошибок стоимости.
+        """
+        filename = filedialog.askopenfilename(
+            title="Открыть файл", filetypes=[("Текстовые файлы", "*.txt"), ("Все файлы", "*.*")]
+        )
+        if not filename:
+            return
+        try:
+            self.load_file(filename)
+            self.filename = filename
+            self.update_title()
+            messagebox.showinfo("Успех", f"Файл '{os.path.basename(filename)}' успешно загружен.")
+        except Exception as e:
+            messagebox.showerror("Ошибка", f"Ошибка открытия файла:\n{e}")
+
+    def load_file(self, filename):
+        """
+        Загружает данные из файла, парсит служебную информацию и заказы.
+        Выполняет проверку стоимости и при ошибках предлагает исправить.
+        """
+        self.orders.clear()
+        self.freelancer_info.clear()
+        self.customers.clear()
+        self.managers.clear()
+        self.statuses.clear()
+        self.data_changed = False
+
+        with open(filename, encoding='utf-8') as f:
+            lines = [line.rstrip('\r\n') for line in f]
+
+        # Проверяем наличие и корректность строки уведомления
+        notice_comment = f"{NOTICE_TEXT}"
+        has_notice = any(line.startswith(COMMENT_PREFIX) and line[len(COMMENT_PREFIX):].strip() == notice_comment for line in lines)
+        if not has_notice:
+            # Предупреждение пользователю и исправление файла
+            messagebox.showwarning(
+                "Shareware",
+                "Эта программа распространяется по лицензии Shareware. Пожалуйста, не изменяйте строку 'об Авторе'.\n\n"
+                "Обязательная строка уведомления будет добавлена или исправлена автоматически."
+            )
+            # Удалим искажённые варианты (эвристика по подстрокам)
+            filtered_lines = []
+            for line in lines:
+                if line.startswith(COMMENT_PREFIX):
+                    clean = line[len(COMMENT_PREFIX):].strip()
+                    if ("Freelance Order" in clean) or ("Сергей" in clean) or ("Inozemtsev" in clean):
+                        continue
+                filtered_lines.append(line)
+            lines = [f"{COMMENT_PREFIX} {NOTICE_TEXT}"] + filtered_lines
+            # Сохраняем исправление сразу
+            try:
+                with open(filename, 'w', encoding='utf-8') as fix:
+                    fix.write("\n".join(lines) + "\n")
+            except Exception:
+                pass
+
+        meta_lines = []
+        data_lines = []
+        for line in lines:
+            if line.startswith(COMMENT_PREFIX):
+                meta_lines.append(line[len(COMMENT_PREFIX):].strip())
+            elif line.strip():
+                data_lines.append(line)
+
+        self.parse_meta_lines(meta_lines)
+
+        if not data_lines:
+            raise Exception("Файл не содержит данных заказов.")
+
+        # Проверяем, что заголовок совпадает с ожидаемым
+        header = data_lines[0].split(SEPARATOR)
+        if header != COLUMNS:
+            raise Exception("Заголовок таблицы в файле не соответствует формату.")
+
+        temp_orders = []
+        errors = []
+        for lineno, line in enumerate(data_lines[1:], start=2):
+            parts = [x.strip() for x in line.split(SEPARATOR)]
+            if len(parts) != len(COLUMNS):
+                errors.append(f"Ошибка в строке {lineno}: неверное количество столбцов.")
+                continue
+            order_dict = dict(zip(COLUMNS, parts))
+            order_dict["Оплата (сумма)"] = safe_float(order_dict.get("Оплата (сумма)", "0"))
+            order_dict["Стоимость"] = safe_float(order_dict.get("Стоимость", "0"))
+
+            # Проверка стоимости = кол-во страниц * цена
+            pages = safe_float(order_dict.get("Кол-во ед.", "0"))
+            price = safe_float(order_dict.get("Цена", "0"))
+            expected_cost = round(pages * price, 2)
+            if abs(order_dict["Стоимость"] - expected_cost) > 0.01:
+                errors.append(
+                    f"Ошибка стоимости в строке {lineno}: указано {order_dict['Стоимость']:.2f}, "
+                    f"рассчитано {expected_cost:.2f}")
+
+            temp_orders.append(order_dict)
+
+        if errors:
+            dlg = CostErrorDialog(self, errors)
+            self.wait_window(dlg)
+            if dlg.result == 'fix':
+                for order in temp_orders:
+                    pages = safe_float(order.get("Кол-во ед.", "0"))
+                    price = safe_float(order.get("Цена", "0"))
+                    order["Стоимость"] = round(pages * price, 2)
+                self.orders = temp_orders
+                self.after_load_setup()
+            else:
+                self.close_file()
+                messagebox.showinfo("Информация", "Загрузка файла отменена из-за ошибок стоимости.")
+                return
+        else:
+            self.orders = temp_orders
+            self.after_load_setup()
+
+    def after_load_setup(self):
+        """Обновление элементов интерфейса и фильтров после загрузки файла"""
+        self.fill_filters()
+        self.fill_table()
+        self.update_summaries()
+        self.update_freelancer_label()
+        self.status_var.set("Все")
+        self.customer_var.set("Все")
+        self.payment_status_var.set("Все")
+        self.data_changed = False
+        self.update_title()
+
+    def parse_meta_lines(self, lines):
+        self.freelancer_info.clear()
+        self.customers.clear()
+        self.managers.clear()
+        self.statuses.clear()
+
+        idx = 0
+        length = len(lines)
+        while idx < length:
+            line = lines[idx]
+            low = line.lower()
+            if low.startswith("freelancer"):
+                parts = line.split(':', 1)
+                # Поддержка двух форматов: старый (в одной строке) и новый (следующая строка с полями)
+                if len(parts) == 2 and parts[1].strip():
+                    # старый формат
+                    self.freelancer_info["info"] = parts[1].strip()
+                    short = parts[1].strip().split(',')[0]
+                    self.freelancer_info["short_name"] = short if short else "Фрилансер"
+                    idx += 1
+                else:
+                    # новый формат: следующая непустая строка с полями FREELANCER_FIELDS
+                    idx += 1
+                    if idx < length and lines[idx].strip() and not (
+                        lines[idx].lower().startswith(("customers", "managers", "статус", "status", "freelancer"))
+                    ):
+                        fl_line = lines[idx].strip()
+                        fields = [x.strip() for x in fl_line.split(';')]
+                        if len(fields) == len(FREELANCER_FIELDS):
+                            self.freelancer_info = dict(zip(FREELANCER_FIELDS, fields))
+                        idx += 1
+            elif low.startswith("customers"):
+                idx += 1
+                while idx < length and lines[idx].strip() and not \
+                    (lines[idx].lower().startswith(("managers", "статус", "status", "freelancer"))):
+                    cust_line = lines[idx].strip()
+                    if cust_line:
+                        fields = [x.strip() for x in cust_line.split(';')]
+                        if len(fields) == len(CUSTOMER_FIELDS):
+                            self.customers.append(dict(zip(CUSTOMER_FIELDS, fields)))
+                    idx += 1
+            elif low.startswith("managers"):
+                idx += 1
+                while idx < length and lines[idx].strip() and not \
+                    (lines[idx].lower().startswith(("customers", "статус", "status", "freelancer"))):
+                    mgr_line = lines[idx].strip()
+                    if mgr_line:
+                        fields = [x.strip() for x in mgr_line.split(';')]
+                        if len(fields) == len(MANAGER_FIELDS):
+                            self.managers.append(dict(zip(MANAGER_FIELDS, fields)))
+                    idx += 1
+            elif low.startswith("статус") or low.startswith("status"):
+                parts = line.split(':',1)
+                if len(parts) == 2:
+                    self.statuses = [s.strip() for s in parts[1].split(',') if s.strip()]
+                idx += 1
+            else:
+                idx += 1
+
+        if not self.statuses:
+            self.statuses = ["В работе", "Сдано", "Оплачено"]
+
+        if not self.customers:
+            for line in lines:
+                if line.lower().startswith("customers"):
+                    parts = line.split(':',1)
+                    if len(parts) == 2:
+                        custs = [c.strip() for c in parts[1].split(',') if c.strip()]
+                        self.customers = [{"Имя заказчика": c} for c in custs]
+
+        if not self.managers:
+            for line in lines:
+                if line.lower().startswith("managers"):
+                    parts = line.split(':',1)
+                    if len(parts) == 2:
+                        mgrs = [m.strip() for m in parts[1].split(',') if m.strip()]
+                        self.managers = []
+                        for m in mgrs:
+                            self.managers.append({"Заказчик": "", "Имя менеджера": m, "Телефон":"", "Email":""})
+
+    ##########################
+    # --- Работа с фильтрами ---
+    ##########################
+
+    def fill_filters(self):
+        cust_names = sorted(set(o["Заказчик"] for o in self.orders))
+        self.customer_cb['values'] = ["Все"] + cust_names
+        self.customer_var.set("Все")
+
+        order_statuses = sorted(set(o["Статус"] for o in self.orders))
+        status_values = ["Все"] + [s for s in self.statuses if s in order_statuses]
+        if len(status_values) == 1:
+            status_values = ["Все"] + list(order_statuses)
+        self.status_cb['values'] = status_values
+        self.status_var.set("Все")
+
+        self.payment_status_cb['values'] = ["Все", "Оплачено", "Не оплачено"]
+        self.payment_status_var.set("Все")
+
+    def filtered_orders(self):
+        res = self.orders
+        if self.customer_var.get() and self.customer_var.get() != "Все":
+            res = [o for o in res if o["Заказчик"] == self.customer_var.get()]
+        if self.status_var.get() and self.status_var.get() != "Все":
+            res = [o for o in res if o["Статус"] == self.status_var.get()]
+        if self.payment_status_var.get() and self.payment_status_var.get() != "Все":
+            if self.payment_status_var.get() == "Оплачено":
+                res = [o for o in res if o["Оплата (сумма)"] > 0]
+            else:
+                res = [o for o in res if o["Оплата (сумма)"] == 0]
+        return res
+
+    def apply_filters(self):
+        self.fill_table()
+        self.update_summaries()
+        self.update_status_filter_label()
+
+    def fill_table(self):
+        self.tree.delete(*self.tree.get_children())
+        data = self.filtered_orders()
+        for order in data:
+            values = []
+            for col in COLUMNS:
+                v = order.get(col, "")
+                if isinstance(v, float):
+                    v = f"{v:.2f}"
+                values.append(v)
+            self.tree.insert("", "end", values=values)
+
+    def update_summaries(self):
+        filtered = self.filtered_orders()
+        total = sum(o["Стоимость"] for o in filtered)
+        paid = sum(o["Оплата (сумма)"] for o in filtered)
+        balance = total - paid
+
+        self.total_label.config(text=f"Общая сумма заказов: {total:.2f}")
+        self.paid_label.config(text=f"Оплачено: {paid:.2f}")
+        self.balance_label.config(text=f"Остаток по оплате: {balance:.2f}")
+
+    def update_status_filter_label(self):
+        parts = []
+        if self.customer_var.get() != "Все":
+            parts.append(f"Заказчик: {self.customer_var.get()}")
+        if self.status_var.get() != "Все":
+            parts.append(f"Статус: {self.status_var.get()}")
+        if self.payment_status_var.get() != "Все":
+            parts.append(f"Статус оплаты: {self.payment_status_var.get()}")
+        self.status_filter_label.config(text="Фильтр: " + "; ".join(parts) if parts else "")
+
+    def update_freelancer_label(self):
+        # Показываем только Название и ИНН, если заполнены
+        name = ""
+        inn = ""
+        if self.freelancer_info:
+            # поддержка старого формата одной строки в ключе 'info'
+            if "info" in self.freelancer_info and not any(k in self.freelancer_info for k in FREELANCER_FIELDS):
+                text = self.freelancer_info.get("info", "")
+                short = text.split(',')[0] if text else ""
+                self.freelancer_label.config(text=short or "Фрилансер: неизвестно")
+                return
+            name = self.freelancer_info.get("Название", "")
+            inn = self.freelancer_info.get("ИНН", "")
+        display = name if name else "Фрилансер: неизвестно"
+        if inn:
+            display += f" | ИНН: {inn}"
+        self.freelancer_label.config(text=display)
+
+    ################################
+    # --- Работа с заказами ---
+    ################################
+
+    def new_order(self):
+        existing_numbers = set(int(o["№п/п"]) for o in self.orders if o["№п/п"].isdigit())
+        next_no = 1
+        while next_no in existing_numbers:
+            next_no += 1
+
+        new_order = {col: "" for col in COLUMNS}
+        new_order["№п/п"] = str(next_no)
+        new_order["Дата1"] = datetime.now().strftime("%d.%m.%Y")
+        new_order["Статус"] = self.statuses[0] if self.statuses else "В работе"
+        new_order["Оплата (сумма)"] = 0.0
+        new_order["Стоимость"] = 0.0
+
+        cust_names = [c.get("Имя заказчика", "") for c in self.customers] or sorted(set(o["Заказчик"] for o in self.orders))
+        
+        if cust_names:
+            new_order["Заказчик"] = cust_names[0]   # <-- добавлено, выбор первого заказчика по умолчанию
+        
+        dialog = EditOrderDialog(
+            self,
+            new_order,
+            self.add_order,
+            customers=cust_names,
+            managers=self.get_managers_for_customer(new_order["Заказчик"]),
+            statuses=self.statuses,
+            is_new=True
+        )
+        self.wait_window(dialog)
+
+    def add_order(self, old_number, new_data):
+        if any(o["№п/п"] == new_data["№п/п"] for o in self.orders):
+            messagebox.showerror("Ошибка", f"Заказ с номером '{new_data['№п/п']}' уже существует.")
+            return
+
+        try:
+            pages = float(new_data.get("Кол-во ед.", 0))
+            price = float(new_data.get("Цена", 0))
+            new_data["Стоимость"] = round(pages * price, 2)
+        except:
+            new_data["Стоимость"] = 0.0
+
+        new_data["Оплата (сумма)"] = safe_float(new_data.get("Оплата (сумма)", 0))
+
+        # Устанавливаем дату и время последнего редактирования при создании
+        now = datetime.now()
+        new_data["Дата редактирования"] = now.strftime("%d.%m.%Y")
+        new_data["Время редактирования"] = now.strftime("%H:%M:%S")
+
+        self.orders.append(new_data)
+        self.data_changed = True
+        self.update_title()
+        self.fill_filters()
+        self.apply_filters()
+
+    def on_double_click(self, event):
+        item_id = self.tree.identify_row(event.y)
+        if not item_id:
+            return
+        values = self.tree.item(item_id, "values")
+        if not values:
+            return
+        no = values[0]
+        order = next((o for o in self.orders if o["№п/п"] == no), None)
+        if not order:
+            return
+
+        cust_names = [c.get("Имя заказчика", "") for c in self.customers] or sorted(set(o["Заказчик"] for o in self.orders))
+        dialog = EditOrderDialog(
+            self,
+            order,
+            self.update_order,
+            customers=cust_names,
+            managers=self.get_managers_for_customer(order["Заказчик"]),
+            statuses=self.statuses,
+            is_new=False
+        )
+        self.wait_window(dialog)
+
+    def update_order(self, old_number, new_data):
+        idx = next((i for i, o in enumerate(self.orders) if o["№п/п"] == old_number), None)
+        if idx is None:
+            messagebox.showerror("Ошибка", f"Заказ с номером '{old_number}' не найден.")
+            return
+
+        if old_number != new_data["№п/п"] and any(o["№п/п"] == new_data["№п/п"] for o in self.orders):
+            messagebox.showerror("Ошибка", f"Заказ с номером '{new_data['№п/п']}' уже существует.")
+            return
+
+        try:
+            pages = float(new_data.get("Кол-во ед.", 0))
+            price = float(new_data.get("Цена", 0))
+            new_data["Стоимость"] = round(pages * price, 2)
+        except:
+            new_data["Стоимость"] = 0.0
+
+        new_data["Оплата (сумма)"] = safe_float(new_data.get("Оплата (сумма)", 0))
+
+        # Обновляем дату и время последнего редактирования при сохранении
+        now = datetime.now()
+        new_data["Дата редактирования"] = now.strftime("%d.%m.%Y")
+        new_data["Время редактирования"] = now.strftime("%H:%M:%S")
+
+        self.orders[idx] = new_data
+        self.data_changed = True
+        self.update_title()
+        self.fill_filters()
+        self.apply_filters()
+
+    def sort_by_column(self, col):
+        def sort_key(x):
+            val = x.get(col, "")
+            if col in ["№п/п", "Кол-во ед."]:
+                try: return int(val)
+                except: return 0
+            elif col in ["Стоимость", "Оплата (сумма)", "Цена"]:
+                try: return float(val)
+                except: return 0.0
+            elif col in ["Дата1", "Оплата (дата)", "Дата редактирования"]:
+                val = normalize_date_sep(val)
+                try: return datetime.strptime(val, "%d.%m.%Y")
+                except: return datetime.min
+            else:
+                return val.lower() if isinstance(val, str) else val
+
+        if self.sort_column == col:
+            self.sort_reverse = not self.sort_reverse
+        else:
+            self.sort_column = col
+            self.sort_reverse = False
+
+        self.orders.sort(key=sort_key, reverse=self.sort_reverse)
+        self.fill_table()
+
+    def save_file(self):
+        if not self.filename:
+            messagebox.showwarning("Сохранение", "Файл не открыт для сохранения. Используйте 'Сохранить как...'.")
+            return
+        try:
+            self.write_file(self.filename)
+            self.data_changed = False
+            self.update_title()
+            messagebox.showinfo("Сохранено", f"Данные сохранены в файл {os.path.basename(self.filename)}")
+        except Exception as e:
+            messagebox.showerror("Ошибка", f"Ошибка при сохранении файла:\n{e}")
+
+    def save_file_as(self):
+        filename = filedialog.asksaveasfilename(
+            title="Сохранить как",
+            defaultextension=".txt",
+            filetypes=[("Текстовые файлы", "*.txt"), ("Все файлы", "*.*")]
+        )
+        if not filename:
+            return
+        self.filename = filename
+        self.update_title()
+        self.save_file()
+
+    def write_file(self, filename):
+        if os.path.exists(filename):
+            backup = filename + ".backup." + datetime.now().strftime("%Y%m%d%H%M%S")
+            shutil.copyfile(filename, backup)
+
+        with open(filename, 'w', encoding='utf-8') as f:
+            # Всегда записываем строку уведомления
+            f.write(f"{COMMENT_PREFIX} {NOTICE_TEXT}\n")
+            # Пишем реквизиты фрилансера: если заполнены структурированные поля, иначе — старым форматом
+            if self.freelancer_info:
+                if any(self.freelancer_info.get(k, "") for k in FREELANCER_FIELDS):
+                    f.write(f"{COMMENT_PREFIX} Freelancer:\n")
+                    line = "; ".join(self.freelancer_info.get(k, "") for k in FREELANCER_FIELDS)
+                    f.write(f"{COMMENT_PREFIX} {line}\n")
+                elif self.freelancer_info.get("info"):
+                    f.write(f"{COMMENT_PREFIX} Freelancer: {self.freelancer_info['info']}\n")
+            if self.customers:
+                f.write(f"{COMMENT_PREFIX} Customers:\n")
+                for cust in self.customers:
+                    line = "; ".join(cust.get(key, "") for key in CUSTOMER_FIELDS)
+                    f.write(f"{COMMENT_PREFIX} {line}\n")
+            if self.managers:
+                f.write(f"{COMMENT_PREFIX} Managers:\n")
+                for mgr in self.managers:
+                    line = "; ".join(mgr.get(key, "") for key in MANAGER_FIELDS)
+                    f.write(f"{COMMENT_PREFIX} {line}\n")
+            if self.statuses:
+                f.write(f"{COMMENT_PREFIX} Status: {', '.join(self.statuses)}\n")
+            f.write("\n")
+            f.write(SEPARATOR.join(COLUMNS) + "\n")
+            for order in self.orders:
+                row = []
+                for col in COLUMNS:
+                    v = order.get(col, "")
+                    if isinstance(v, float):
+                        v = f"{v:.2f}"
+                    row.append(str(v))
+                f.write(SEPARATOR.join(row) + "\n")
+
+    def close_file(self):
+        if self.data_changed:
+            res = messagebox.askyesnocancel("Сохранить", "Есть несохранённые изменения. Сохранить перед закрытием?")
+            if res:
+                self.save_file()
+            elif res is None:
+                return
+
+        self.filename = None
+        self.orders.clear()
+        self.freelancer_info.clear()
+        self.customers.clear()
+        self.managers.clear()
+        self.statuses.clear()
+        self.customer_cb['values'] = []
+        self.customer_var.set('')
+        self.status_cb['values'] = []
+        self.status_var.set('')
+        self.payment_status_cb['values'] = []
+        self.payment_status_var.set('')
+        for i in self.tree.get_children():
+            self.tree.delete(i)
+        self.data_changed = False
+        self.update_title()
+        self.update_freelancer_label()
+        self.status_filter_label.config(text="")
+        self.total_label.config(text="Общая сумма заказов: 0.00")
+        self.paid_label.config(text="Оплачено: 0.00")
+        self.balance_label.config(text="Остаток по оплате: 0.00")
+
+    def update_title(self):
+        title = "Заказы-фриланс"
+        if self.filename:
+            base = os.path.basename(self.filename)
+            status = "*" if self.data_changed else ""
+            title = f"{base}{status} - Заказы-фриланс"
+        self.title(title)
+
+    def on_exit(self):
+        if self.data_changed:
+            res = messagebox.askyesnocancel("Выход", "Сохранить изменения перед выходом?")
+            if res:
+                self.save_file()
+                self.clean_old_backups()
+                self.destroy()
+            elif res is None:
+                return
+            else:
+                self.clean_old_backups()
+                self.destroy()
+        else:
+            if messagebox.askokcancel("Выход", "Вы действительно хотите выйти?"):
+                self.clean_old_backups()
+                self.destroy()
+
+    def clean_old_backups(self):
+        """Удаляет все резервные копии текущего файла, кроме последней по времени."""
+        if not self.filename:
+            return
+        directory = os.path.dirname(self.filename) or '.'
+        base = os.path.basename(self.filename)
+        prefix = base + ".backup."
+        try:
+            backups = [fn for fn in os.listdir(directory) if fn.startswith(prefix)]
+            if len(backups) <= 1:
+                return
+            backups.sort()
+            to_delete = backups[:-1]
+            for fn in to_delete:
+                try:
+                    os.remove(os.path.join(directory, fn))
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    ##########################
+    # --- Работа со справочниками ---
+    ##########################
+
+    def get_managers_for_customer(self, customer_name):
+        if not customer_name:
+            return []
+        return sorted([m["Имя менеджера"] for m in self.managers if m["Заказчик"] == customer_name])
+
+    def open_customer_directory(self):
+        dlg = CustomerDirectoryDialog(self, self.customers)
+        self.wait_window(dlg)
+        if dlg.result is not None:
+            self.customers = dlg.result
+            self.data_changed = True
+            self.update_title()
+            self.fill_filters()
+
+    def open_manager_directory(self):
+        dlg = ManagerDirectoryDialog(self, self.managers, self.customers)
+        self.wait_window(dlg)
+        if dlg.result is not None:
+            self.managers = dlg.result
+            self.data_changed = True
+            self.update_title()
+
+    ##########################
+    # --- Работа с отчётами ---
+    ##########################
+
+    def create_report_dialog(self):
+        if not self.orders:
+            messagebox.showwarning("Отчёты", "Нет данных для отчёта. Откройте файл с заказами.")
+            return
+        dlg = ReportDialog(self, self.orders, self.customers, self.freelancer_info)
+        self.wait_window(dlg)
+
+    def open_freelancer_dialog(self):
+        dlg = FreelancerDialog(self, self.freelancer_info)
+        self.wait_window(dlg)
+        if getattr(dlg, 'result', None) is not None:
+            self.freelancer_info = dlg.result
+            self.data_changed = True
+            self.update_freelancer_label()
+            self.update_title()
+
+#############################################
+# --- Диалог уведомления об ошибках стоимости ---
+#############################################
+
+class CostErrorDialog(tk.Toplevel):
+    def __init__(self, parent, errors):
+        super().__init__(parent)
+        self.title("Несоответствия стоимости")
+        self.result = None
+        self.geometry("700x400")
+
+        ttk.Label(self, text="Обнаружены несоответствия стоимости по заказам:", font=('Arial', 10, 'bold')).pack(anchor=tk.W, padx=10, pady=5)
+
+        txt = tk.Text(self, wrap=tk.WORD, height=15)
+        txt.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
+        txt.insert("1.0", "\n".join(errors))
+        txt.configure(state=tk.DISABLED)
+
+        btn_frame = ttk.Frame(self)
+        btn_frame.pack(pady=10)
+
+        ttk.Button(btn_frame, text="Исправить и пересчитать стоимость", command=self.fix_and_close).pack(side=tk.LEFT, padx=10)
+        ttk.Button(btn_frame, text="Отмена загрузки", command=self.cancel_and_close).pack(side=tk.LEFT, padx=10)
+
+        self.grab_set()
+        self.focus_set()
+
+    def fix_and_close(self):
+        self.result = 'fix'
+        self.destroy()
+
+    def cancel_and_close(self):
+        self.result = 'cancel'
+        self.destroy()
+
+#############################
+# --- Диалог редактирования заказа ---
+#############################
+
+class EditOrderDialog(tk.Toplevel):
+    def __init__(self, parent, order_data, callback, customers=None, managers=None, statuses=None, is_new=False):
+        super().__init__(parent)
+        self.title("Создать заказ" if is_new else "Редактировать заказ")
+        self.callback = callback
+        self.old_number = order_data["№п/п"]
+        self.is_new = is_new
+
+        self.customers = customers or []
+        self.managers = managers or []
+        self.statuses = statuses or ["В работе", "Сдано", "Оплачено"]
+
+        self.entries = {}
+
+        frame = ttk.Frame(self)
+        frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+
+        # При создании нового заказа скрываем поля даты/времени редактирования
+        columns_to_render = [c for c in COLUMNS if (not is_new or c not in ("Дата редактирования", "Время редактирования"))]
+        for i, col in enumerate(columns_to_render):
+            ttk.Label(frame, text=col).grid(row=i, column=0, sticky=tk.W + tk.N, pady=2)
+            if col == "Заказчик":
+                cb = ttk.Combobox(frame, values=self.customers, state="readonly")
+                cb.grid(row=i, column=1, pady=2, sticky=tk.W + tk.E)
+                cb.set(order_data.get(col, ""))
+                cb.bind("<<ComboboxSelected>>", self.customer_changed)
+                self.entries[col] = cb
+            elif col == "Менеджер":
+                mgr_values = self.managers if self.managers else []
+                cb = ttk.Combobox(frame, values=mgr_values, state="readonly")
+                cb.grid(row=i, column=1, pady=2, sticky=tk.W + tk.E)
+                cb.set(order_data.get(col, ""))
+                self.entries[col] = cb
+            elif col == "Статус":
+                cb = ttk.Combobox(frame, values=self.statuses, state="readonly")
+                cb.grid(row=i, column=1, pady=2, sticky=tk.W + tk.E)
+                val = order_data.get(col, "")
+                if val not in self.statuses:
+                    val = self.statuses[0]
+                cb.set(val)
+                self.entries[col] = cb
+            elif col == "Стоимость":
+                e = ttk.Entry(frame, width=70)
+                e.grid(row=i, column=1, pady=2, sticky=tk.W + tk.E)
+                val = order_data.get(col, "")
+                if isinstance(val, float):
+                    val = f"{val:.2f}"
+                e.insert(0, val)
+                e.configure(state='readonly')  # Недоступно для редактирования
+                self.entries[col] = e
+            else:
+                e = ttk.Entry(frame, width=70)
+                e.grid(row=i, column=1, pady=2, sticky=tk.W + tk.E)
+                val = order_data.get(col, "")
+                if isinstance(val, float):
+                    val = f"{val:.2f}"
+                e.insert(0, val)
+                self.entries[col] = e
+
+        btn_frame = ttk.Frame(self)
+        btn_frame.pack(pady=10)
+
+        btn_text = "Создать" if is_new else "Сохранить"
+        btn_action = self.on_create if is_new else self.on_save
+
+        ttk.Button(btn_frame, text=btn_text, command=btn_action).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="Отмена", command=self.destroy).pack(side=tk.LEFT, padx=5)
+
+        self.columnconfigure(1, weight=1)
+        self.resizable(False, False)
+        self.grab_set()
+        self.focus_set()
+
+        # Обновлять "Стоимость" при изменении "Кол-во ед." или "Цена"
+        if "Кол-во ед." in self.entries:
+            self.entries["Кол-во ед."].bind("<FocusOut>", self.update_cost)
+        if "Цена" in self.entries:
+            self.entries["Цена"].bind("<FocusOut>", self.update_cost)
+
+        # Обновить список менеджеров сразу
+        self.customer_changed()
+
+    def customer_changed(self, event=None):
+        """
+        При изменении заказчика обновляем список доступных менеджеров.
+        """
+        customer = self.entries["Заказчик"].get()
+        if not customer:
+            self.entries["Менеджер"]["values"] = []
+            self.entries["Менеджер"].set("")
+            return
+        parent_app = self.master
+        if hasattr(parent_app, 'get_managers_for_customer'):
+            managers = parent_app.get_managers_for_customer(customer)
+        else:
+            managers = []
+
+        if not managers:
+            self.entries["Менеджер"]["values"] = []
+            self.entries["Менеджер"].set("")
+        else:
+            self.entries["Менеджер"]["values"] = managers
+            current_mgr = self.entries["Менеджер"].get()
+            if current_mgr not in managers:
+                self.entries["Менеджер"].set(managers[0])
+
+    def update_cost(self, event=None):
+        """
+        Пересчитываем поле "Стоимость" = "Кол-во ед." * "Цена"
+        """
+        try:
+            pages_str = self.entries["Кол-во ед."].get().strip()
+            price_str = self.entries["Цена"].get().strip()
+            pages = float(pages_str) if pages_str else 0.0
+            price = float(price_str) if price_str else 0.0
+            cost = pages * price
+            cost_str = f"{cost:.2f}"
+        except:
+            cost_str = "0.00"
+
+        cost_entry = self.entries["Стоимость"]
+        cost_entry.configure(state='normal')
+        cost_entry.delete(0, tk.END)
+        cost_entry.insert(0, cost_str)
+        cost_entry.configure(state='readonly')
+
+    def collect_data(self):
+        """
+        Сбор данных из полей и базовая проверка.
+        Возвращает словарь с данными или None при ошибках.
+        """
+        data = {}
+        for col, widget in self.entries.items():
+            if isinstance(widget, ttk.Combobox):
+                val = widget.get().strip()
+            else:
+                val = widget.get().strip()
+
+            if col in ["Дата1", "Оплата (дата)", "Дата редактирования"]:
+                val = normalize_date_sep(val)
+
+            if col in ["Оплата (сумма)", "Стоимость", "Цена", "Кол-во ед."]:
+                if val == "":
+                    val = "0"
+                try:
+                    float(val)
+                except:
+                    messagebox.showerror("Ошибка", f"Поле '{col}' должно содержать число.")
+                    return None
+
+            if col == "№п/п":
+                if not val.isdigit() or int(val) <= 0:
+                    messagebox.showerror("Ошибка", "Поле '№п/п' должно быть положительным целым числом.")
+                    return None
+
+            data[col] = val
+        return data
+
+    def on_create(self):
+        new_data = self.collect_data()
+        if new_data is None:
+            return
+        self.callback(self.old_number, new_data)
+        self.destroy()
+
+    def on_save(self):
+        new_data = self.collect_data()
+        if new_data is None:
+            return
+        self.callback(self.old_number, new_data)
+        self.destroy()
+
+##################################
+# --- Диалог справочника заказчиков ---
+##################################
+
+class CustomerDirectoryDialog(tk.Toplevel):
+    def __init__(self, parent, customers):
+        super().__init__(parent)
+        self.title("Справочник заказчиков")
+        self.geometry("950x400")
+        self.customers = customers.copy() if customers else []
+        self.result = None
+
+        self.create_widgets()
+        self.fill_tree()
+
+    def create_widgets(self):
+        frame = ttk.Frame(self)
+        frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        columns = CUSTOMER_FIELDS
+        self.tree = ttk.Treeview(frame, columns=columns, show="headings", selectmode="browse")
+        for col in columns:
+            self.tree.heading(col, text=col)
+            self.tree.column(col, width=150, anchor=tk.W)
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
+        scrollbar.pack(side=tk.LEFT, fill=tk.Y)
+        self.tree.configure(yscrollcommand=scrollbar.set)
+        self.tree.bind("<Double-1>", self.on_edit)
+
+        btn_frame = ttk.Frame(self)
+        btn_frame.pack(pady=5)
+
+        ttk.Button(btn_frame, text="Добавить", command=self.on_add).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="Редактировать", command=self.on_edit).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="Удалить", command=self.on_delete).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="Закрыть", command=self.on_close).pack(side=tk.RIGHT, padx=5)
+        ttk.Button(btn_frame, text="Сохранить и закрыть", command=self.on_save_close).pack(side=tk.RIGHT, padx=5)
+
+    def fill_tree(self):
+        self.tree.delete(*self.tree.get_children())
+        for cust in self.customers:
+            values = [cust.get(col, "") for col in CUSTOMER_FIELDS]
+            self.tree.insert("", "end", values=values)
+
+    def on_add(self):
+        new_cust = {col: "" for col in CUSTOMER_FIELDS}
+        dlg = CustomerEditDialog(self, new_cust, is_new=True)
+        self.wait_window(dlg)
+        if dlg.result:
+            self.customers.append(dlg.result)
+            self.fill_tree()
+
+    def on_edit(self, event=None):
+        item = self.tree.focus()
+        if not item:
+            messagebox.showwarning("Выбор", "Выберите запись для редактирования.")
+            return
+        values = self.tree.item(item, "values")
+        data = dict(zip(CUSTOMER_FIELDS, values))
+        dlg = CustomerEditDialog(self, data, is_new=False)
+        self.wait_window(dlg)
+        if dlg.result:
+            idx = self.tree.index(item)
+            self.customers[idx] = dlg.result
+            self.fill_tree()
+
+    def on_delete(self):
+        item = self.tree.focus()
+        if not item:
+            messagebox.showwarning("Выбор", "Выберите запись для удаления.")
+            return
+        if messagebox.askyesno("Удаление", "Подтвердите удаление записи"):
+            idx = self.tree.index(item)
+            del self.customers[idx]
+            self.fill_tree()
+
+    def on_save_close(self):
+        self.result = self.customers
+        self.destroy()
+
+    def on_close(self):
+        self.destroy()
+
+#################################
+# --- Диалог редактирования заказчика ---
+#################################
+
+class CustomerEditDialog(tk.Toplevel):
+    def __init__(self, parent, cust_data, is_new=False):
+        super().__init__(parent)
+        self.title("Новый заказчик" if is_new else "Редактирование заказчика")
+        self.result = None
+
+        self.entries = {}
+        frame = ttk.Frame(self)
+        frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+
+        for i, field in enumerate(CUSTOMER_FIELDS):
+            ttk.Label(frame, text=field).grid(row=i, column=0, sticky=tk.W, pady=2)
+            e = ttk.Entry(frame, width=60)
+            e.grid(row=i, column=1, pady=2)
+            e.insert(0, cust_data.get(field, ""))
+            self.entries[field] = e
+
+        btn_frame = ttk.Frame(self)
+        btn_frame.pack(pady=10)
+        ttk.Button(btn_frame, text="Сохранить", command=self.on_save).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="Отмена", command=self.destroy).pack(side=tk.LEFT, padx=5)
+
+        self.resizable(False, False)
+        self.grab_set()
+        self.focus_set()
+
+    def on_save(self):
+        data = {}
+        for f, e in self.entries.items():
+            data[f] = e.get().strip()
+        if not data.get("Имя заказчика"):
+            messagebox.showerror("Ошибка", "Поле 'Имя заказчика' обязательно для заполнения.")
+            return
+        self.result = data
+        self.destroy()
+
+#################################
+# --- Диалог реквизитов фрилансера ---
+#################################
+
+class FreelancerDialog(tk.Toplevel):
+    def __init__(self, parent, freelancer_info):
+        super().__init__(parent)
+        self.title("Реквизиты фрилансера")
+        self.geometry("700x370")
+        self.result = None
+
+        self.entries = {}
+        frame = ttk.Frame(self)
+        frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+
+        # Начальные значения: поддержка старого формата одной строкой
+        initial = {}
+        if freelancer_info:
+            if "info" in freelancer_info and not any(k in freelancer_info for k in FREELANCER_FIELDS):
+                # Попробуем эвристически извлечь Название и ИНН
+                line = freelancer_info.get("info", "")
+                if line:
+                    initial["Название"] = line.split(',')[0].strip()
+                    m = re.search(r"ИНН\s*(\d+)", line)
+                    if m:
+                        initial["ИНН"] = m.group(1)
+            else:
+                initial = {k: freelancer_info.get(k, "") for k in FREELANCER_FIELDS}
+
+        for i, field in enumerate(FREELANCER_FIELDS):
+            ttk.Label(frame, text=field).grid(row=i, column=0, sticky=tk.W, pady=2)
+            e = ttk.Entry(frame, width=60)
+            e.grid(row=i, column=1, pady=2, sticky=tk.W + tk.E)
+            e.insert(0, initial.get(field, ""))
+            self.entries[field] = e
+
+        btn_frame = ttk.Frame(self)
+        btn_frame.pack(pady=10)
+        ttk.Button(btn_frame, text="Сохранить", command=self.on_save).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="Отмена", command=self.destroy).pack(side=tk.LEFT, padx=5)
+
+        self.resizable(False, False)
+        self.grab_set()
+        self.focus_set()
+
+    def on_save(self):
+        data = {}
+        for f, e in self.entries.items():
+            data[f] = e.get().strip()
+        if not data.get("Название"):
+            messagebox.showerror("Ошибка", "Поле 'Название' обязательно для заполнения.")
+            return
+        self.result = data
+        self.destroy()
+
+#################################
+# --- Диалог справочника менеджеров ---
+#################################
+
+class ManagerDirectoryDialog(tk.Toplevel):
+    def __init__(self, parent, managers, customers):
+        super().__init__(parent)
+        self.title("Справочник менеджеров")
+        self.geometry("900x400")
+
+        self.managers = managers.copy() if managers else []
+        self.customers = customers
+        self.result = None
+
+        self.create_widgets()
+        self.fill_tree()
+
+    def create_widgets(self):
+        frame = ttk.Frame(self)
+        frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        columns = MANAGER_FIELDS
+        self.tree = ttk.Treeview(frame, columns=columns, show="headings", selectmode="browse")
+        for col in columns:
+            self.tree.heading(col, text=col)
+            self.tree.column(col, width=180, anchor=tk.W)
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
+        scrollbar.pack(side=tk.LEFT, fill=tk.Y)
+        self.tree.configure(yscrollcommand=scrollbar.set)
+        self.tree.bind("<Double-1>", self.on_edit)
+
+        btn_frame = ttk.Frame(self)
+        btn_frame.pack(pady=5)
+
+        ttk.Button(btn_frame, text="Добавить", command=self.on_add).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="Редактировать", command=self.on_edit).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="Удалить", command=self.on_delete).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="Закрыть", command=self.on_close).pack(side=tk.RIGHT, padx=5)
+        ttk.Button(btn_frame, text="Сохранить и закрыть", command=self.on_save_close).pack(side=tk.RIGHT, padx=5)
+
+    def fill_tree(self):
+        self.tree.delete(*self.tree.get_children())
+        for mgr in self.managers:
+            values = [mgr.get(col, "") for col in MANAGER_FIELDS]
+            self.tree.insert("", "end", values=values)
+
+    def on_add(self):
+        dlg = ManagerEditDialog(self, {}, self.customers, is_new=True)
+        self.wait_window(dlg)
+        if dlg.result:
+            self.managers.append(dlg.result)
+            self.fill_tree()
+
+    def on_edit(self, event=None):
+        item = self.tree.focus()
+        if not item:
+            messagebox.showwarning("Выбор", "Выберите запись для редактирования.")
+            return
+        values = self.tree.item(item, "values")
+        data = dict(zip(MANAGER_FIELDS, values))
+        dlg = ManagerEditDialog(self, data, self.customers, is_new=False)
+        self.wait_window(dlg)
+        if dlg.result:
+            idx = self.tree.index(item)
+            self.managers[idx] = dlg.result
+            self.fill_tree()
+
+    def on_delete(self):
+        item = self.tree.focus()
+        if not item:
+            messagebox.showwarning("Выбор", "Выберите запись для удаления.")
+            return
+        if messagebox.askyesno("Удаление", "Подтвердите удаление записи"):
+            idx = self.tree.index(item)
+            del self.managers[idx]
+            self.fill_tree()
+
+    def on_save_close(self):
+        self.result = self.managers
+        self.destroy()
+
+    def on_close(self):
+        self.destroy()
+
+##################################
+# --- Диалог редактирования менеджера ---
+##################################
+
+class ManagerEditDialog(tk.Toplevel):
+    def __init__(self, parent, mgr_data, customers, is_new=False):
+        super().__init__(parent)
+        self.title("Новый менеджер" if is_new else "Редактирование менеджера")
+        self.result = None
+        self.customers = [c.get("Имя заказчика", "") for c in customers] if customers else []
+
+        self.entries = {}
+        frame = ttk.Frame(self)
+        frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+
+        # Заказчик — однозначное название (только Имя заказчика)
+        ttk.Label(frame, text="Заказчик").grid(row=0, column=0, sticky=tk.W, pady=2)
+        self.customer_cb = ttk.Combobox(frame, values=self.customers, state="readonly")
+        self.customer_cb.grid(row=0, column=1, pady=2, sticky=tk.W + tk.E)
+        self.customer_cb.set(mgr_data.get("Заказчик", ""))
+        self.entries["Заказчик"] = self.customer_cb
+
+        fields = ["Имя менеджера", "Телефон", "Email"]
+        for i, f in enumerate(fields, 1):
+            ttk.Label(frame, text=f).grid(row=i, column=0, sticky=tk.W, pady=2)
+            e = ttk.Entry(frame, width=50)
+            e.grid(row=i, column=1, pady=2, sticky=tk.W + tk.E)
+            e.insert(0, mgr_data.get(f, ""))
+            self.entries[f] = e
+
+        btn_frame = ttk.Frame(self)
+        btn_frame.pack(pady=10)
+        ttk.Button(btn_frame, text="Сохранить", command=self.on_save).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="Отмена", command=self.destroy).pack(side=tk.LEFT, padx=5)
+
+        self.resizable(False, False)
+        self.grab_set()
+        self.focus_set()
+
+    def on_save(self):
+        data = {}
+        for f, widget in self.entries.items():
+            val = widget.get().strip() if hasattr(widget, 'get') else ''
+            if f == "Заказчик" and not val:
+                messagebox.showerror("Ошибка", "Поле 'Заказчик' обязательно для заполнения.")
+                return
+            if f == "Имя менеджера" and not val:
+                messagebox.showerror("Ошибка", "Поле 'Имя менеджера' обязательно для заполнения.")
+                return
+            data[f] = val
+        self.result = data
+        self.destroy()
+
+##################################
+# --- Диалог создания отчётов ---
+##################################
+
+class ReportDialog(tk.Toplevel):
+    def __init__(self, parent, orders, customers, freelancer_info):
+        super().__init__(parent)
+        self.title("Создание отчётов")
+        self.geometry("750x600")
+
+        self.orders = orders
+        self.customers = customers
+        self.freelancer_info = freelancer_info
+
+        self.report_var = tk.StringVar(value="Отчёт по заказчику")
+        self.customer_var = tk.StringVar(value="Все")
+
+        options = [
+            "Отчёт по заказчику",
+            "Заказы в работе",
+            "Сдано",
+            "Оплачено",
+            "Создать счета"
+        ]
+
+        ttk.Label(self, text="Выберите тип отчёта:").pack(anchor=tk.W, pady=5, padx=10)
+
+        for opt in options:
+            ttk.Radiobutton(self, text=opt, variable=self.report_var, value=opt, command=self.on_report_type_changed).pack(anchor=tk.W, padx=20)
+
+        self.customer_cb = ttk.Combobox(self, values=["Все"] + sorted(set(o["Заказчик"] for o in self.orders)), textvariable=self.customer_var, state="readonly")
+        self.customer_cb.pack(fill=tk.X, padx=10, pady=10)
+
+        # Кнопки управления отчётом
+        btn_frame = ttk.Frame(self)
+        btn_frame.pack(pady=10)
+        self.btn_generate = ttk.Button(btn_frame, text="Сформировать отчёт", command=self.generate_report)
+        self.btn_generate.pack(side=tk.LEFT, padx=5)
+        self.btn_copy = ttk.Button(btn_frame, text="Копировать", command=self.copy_to_clipboard)
+        self.btn_copy.pack(side=tk.LEFT, padx=5)
+        self.btn_print = ttk.Button(btn_frame, text="Открыть в Notepad", command=self.print_report)
+        self.btn_print.pack(side=tk.LEFT, padx=5)
+
+        self.text_output = tk.Text(self, wrap=tk.WORD)
+        self.text_output.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0,10))
+        # Моноширинный шрифт для выравнивания
+        try:
+            self.text_output.configure(font=("Courier New", 10))
+        except Exception:
+            pass
+        # Включаем стандартные сочетания клавиш
+        self.text_output.bind("<Control-c>", self.copy_to_clipboard)
+        self.text_output.bind("<Control-a>", self.select_all)
+
+        self.on_report_type_changed()
+
+    def on_report_type_changed(self):
+        if self.report_var.get() == "Отчёт по заказчику":
+            self.customer_cb.configure(state="readonly")
+        else:
+            self.customer_cb.configure(state="disabled")
+
+    def copy_to_clipboard(self, event=None):
+        """Копирует выделенный текст или весь текст в буфер обмена."""
+        try:
+            selected_text = self.text_output.get("sel.first", "sel.last")
+        except tk.TclError:
+            selected_text = ""
+        
+        if not selected_text:
+            selected_text = self.text_output.get("1.0", tk.END)
+        
+        if selected_text.strip():
+            self.clipboard_clear()
+            self.clipboard_append(selected_text.strip())
+            messagebox.showinfo("Копирование", "Текст скопирован в буфер обмена")
+
+    def select_all(self, event=None):
+        """Выделяет весь текст в окне отчёта."""
+        self.text_output.tag_add("sel", "1.0", tk.END)
+
+    def print_report(self):
+        """Отправляет отчёт на печать."""
+        try:
+            # Получаем текст для печати
+            text_to_print = self.text_output.get("1.0", tk.END).strip()
+            if not text_to_print:
+                messagebox.showwarning("Печать", "Нет данных для печати. Сначала сформируйте отчёт.")
+                return
+            
+            # Создаем временный файл для печати
+            with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False, encoding='utf-8') as f:
+                f.write(text_to_print)
+                temp_file = f.name
+            
+            # Открываем файл в системном приложении для печати
+            if platform.system() == "Windows":
+                os.startfile(temp_file)
+            elif platform.system() == "Darwin":  # macOS
+                subprocess.run(["open", temp_file])
+            else:  # Linux
+                subprocess.run(["xdg-open", temp_file])
+                
+            messagebox.showinfo("Печать", "Отчёт открыт для печати в системном приложении")
+            
+        except Exception as e:
+            messagebox.showerror("Ошибка печати", f"Не удалось открыть отчёт для печати:\n{e}")
+
+    def generate_report(self):
+        rtype = self.report_var.get()
+        lines = []
+
+        if rtype == "Отчёт по заказчику":
+            customer = self.customer_var.get()
+            filtered = self.orders if customer == "Все" else [o for o in self.orders if o["Заказчик"] == customer]
+
+            sums = {}
+            for o in filtered:
+                st = o["Статус"].lower()
+                sums[st] = sums.get(st, 0.0) + o["Стоимость"]
+
+            lines.append(f"Отчёт по заказчику: {customer}")
+            lines.append("")
+            header = f"{'№':>4}  {'Проект':<40} {'Стоимость':>10} {'Статус':<12} {'Оплата':>10}"
+            lines.append(header)
+            lines.append("-" * len(header))
+            for o in filtered:
+                proj = (o['Наименование проекта'] or '')[:40]
+                line = f"{o['№п/п']:>4}  {proj:<40} {o['Стоимость']:>10.2f} {o['Статус']:<12.12} {o['Оплата (сумма)']:>10.2f}"
+                lines.append(line)
+            lines.append("")
+            lines.append("Итоги по статусам:")
+            for st, val in sums.items():
+                lines.append(f"{st.title():<12}: {val:>10.2f}")
+
+        elif rtype == "Заказы в работе":
+            filtered = [o for o in self.orders if o["Статус"].lower() == "в работе"]
+            total_sum = sum(o["Стоимость"] for o in filtered)
+            lines.append("Заказы в работе:")
+            lines.append("")
+            header = f"{'№':>4}  {'Проект':<42} {'Дата':<12} {'Заказчик':<20}"
+            lines.append(header)
+            lines.append("-" * len(header))
+            for o in filtered:
+                proj = (o['Наименование проекта'] or '')[:42]
+                cust = (o['Заказчик'] or '')[:20]
+                line = f"{o['№п/п']:>4}  {proj:<42} {o['Дата1']:<12.12} {cust:<20}"
+                lines.append(line)
+            lines.append("")
+            lines.append(f"Итого сумма: {total_sum:.2f}")
+
+        elif rtype == "Сдано":
+            filtered = [o for o in self.orders if o["Статус"].lower() == "сдано"]
+            total_sum = sum(o["Стоимость"] for o in filtered)
+            lines.append("Сданные заказы:")
+            lines.append("")
+            header = f"{'№':>4}  {'Проект':<42} {'Дата':<12} {'Заказчик':<20}"
+            lines.append(header)
+            lines.append("-" * len(header))
+            for o in filtered:
+                proj = (o['Наименование проекта'] or '')[:42]
+                cust = (o['Заказчик'] or '')[:20]
+                line = f"{o['№п/п']:>4}  {proj:<42} {o['Дата1']:<12.12} {cust:<20}"
+                lines.append(line)
+            lines.append("")
+            lines.append(f"Итого сумма: {total_sum:.2f}")
+
+        elif rtype == "Оплачено":
+            filtered = [o for o in self.orders if o["Оплата (сумма)"] > 0]
+            total_paid = sum(o["Оплата (сумма)"] for o in filtered)
+            lines.append("Оплаченные заказы:")
+            lines.append("")
+            header = f"{'№':>4}  {'Проект':<42} {'Оплата':>10} {'Дата':<12} {'Куда':<20}"
+            lines.append(header)
+            lines.append("-" * len(header))
+            for o in filtered:
+                proj = (o['Наименование проекта'] or '')[:42]
+                dest = (o['Оплата куда'] or '')[:20]
+                line = f"{o['№п/п']:>4}  {proj:<42} {o['Оплата (сумма)']:>10.2f} {o['Оплата (дата)']:<12.12} {dest:<20}"
+                lines.append(line)
+            lines.append("")
+            lines.append(f"Итого оплачено: {total_paid:.2f}")
+
+        elif rtype == "Создать счета":
+            groups = {}
+            for o in self.orders:
+                debt = o["Стоимость"] - o["Оплата (сумма)"]
+                if debt > 0:
+                    key = o["Заказчик"]
+                    groups.setdefault(key, []).append((o, debt))
+
+            for client, orders_and_debt in groups.items():
+                lines.append(f"Счёт для заказчика: {client}")
+                lines.append(f"Фрилансер: {self.freelancer_info.get('info', 'Неизвестно')}")
+                lines.append("-"*60)
+                header = f"{'№':>4}  {'Проект':<42} {'Остаток':>12}"
+                lines.append(header)
+                lines.append("-" * len(header))
+                total = 0.0
+                for order, debt in orders_and_debt:
+                    total += debt
+                    proj = (order['Наименование проекта'] or '')[:42]
+                    line = f"{order['№п/п']:>4}  {proj:<42} {debt:>12.2f}"
+                    lines.append(line)
+                lines.append("")
+                lines.append(f"Итого к оплате: {total:.2f}")
+                lines.append("")
+
+        else:
+            lines.append("Неизвестный тип отчёта")
+
+        text = "\n".join(lines)
+        self.text_output.delete("1.0", tk.END)
+        self.text_output.insert("1.0", text)
+
+if __name__ == "__main__":
+    app = FreelanceOrdersApp()
+    app.mainloop()
